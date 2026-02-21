@@ -2,9 +2,24 @@
 
 import hashlib
 import subprocess
+import threading
 from pathlib import Path
 
 from backend.config import CLIPS_DIR, FFMPEG, FFPROBE, REMUX_CACHE_DIR, THUMB_CACHE_DIR
+
+_locks_guard = threading.Lock()
+_remux_locks: dict[str, threading.Lock] = {}
+_thumb_locks: dict[str, threading.Lock] = {}
+
+
+def _cache_lock(lock_map: dict[str, threading.Lock], key: str) -> threading.Lock:
+    with _locks_guard:
+        lock = lock_map.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            lock_map[key] = lock
+        return lock
+
 
 # Deterministic short ID from filename
 def video_id(path: Path) -> str:
@@ -69,11 +84,18 @@ def get_remuxed_mp4(video_path: Path) -> Path:
     if mp4_path.exists() and mp4_path.stat().st_size > 0:
         return mp4_path
 
-    subprocess.run(
-        [FFMPEG, "-y", "-i", str(video_path), "-c", "copy",
-         "-movflags", "+faststart", str(mp4_path)],
-        capture_output=True,
-    )
+    lock = _cache_lock(_remux_locks, vid)
+    with lock:
+        if mp4_path.exists() and mp4_path.stat().st_size > 0:
+            return mp4_path
+        result = subprocess.run(
+            [FFMPEG, "-y", "-i", str(video_path), "-c", "copy",
+             "-movflags", "+faststart", str(mp4_path)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not mp4_path.exists() or mp4_path.stat().st_size == 0:
+            mp4_path.unlink(missing_ok=True)
     return mp4_path
 
 
@@ -81,12 +103,19 @@ def get_thumbnail(video_path: Path) -> Path:
     """Extract a thumbnail from ~10s into the video. Cached."""
     vid = video_id(video_path)
     thumb_path = THUMB_CACHE_DIR / f"{vid}.jpg"
-    if thumb_path.exists():
+    if thumb_path.exists() and thumb_path.stat().st_size > 0:
         return thumb_path
 
-    subprocess.run(
-        [FFMPEG, "-y", "-ss", "10", "-i", str(video_path),
-         "-vframes", "1", "-vf", "scale=320:-2", "-q:v", "5", str(thumb_path)],
-        capture_output=True,
-    )
+    lock = _cache_lock(_thumb_locks, vid)
+    with lock:
+        if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            return thumb_path
+        result = subprocess.run(
+            [FFMPEG, "-y", "-ss", "10", "-i", str(video_path),
+             "-vframes", "1", "-vf", "scale=320:-2", "-q:v", "5", str(thumb_path)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not thumb_path.exists():
+            thumb_path.unlink(missing_ok=True)
     return thumb_path

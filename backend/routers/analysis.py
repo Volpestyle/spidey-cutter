@@ -3,12 +3,12 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from backend.config import MODELS
-from backend.tasks import create_job, get_job, cancel_job, list_jobs, JobStatus
+from backend.config import MODELS, MAX_CONCURRENT_ANALYSIS
+from backend.tasks import create_job_if_capacity, get_job, cancel_job, JobStatus
 from backend.services import video_service as vs
 from backend.services import analysis_service
 
@@ -30,12 +30,17 @@ async def start_analysis(req: AnalysisRequest):
     if req.model not in MODELS:
         raise HTTPException(400, f"Unknown model: {req.model}")
 
-    path = vs.find_video(req.video_id)
+    path = await asyncio.to_thread(vs.find_video, req.video_id)
     if not path:
         raise HTTPException(404, "Video not found")
 
     loop = asyncio.get_running_loop()
-    job = create_job(req.video_id, req.model, loop)
+    job = create_job_if_capacity(req.video_id, req.model, loop, MAX_CONCURRENT_ANALYSIS)
+    if job is None:
+        raise HTTPException(
+            429,
+            f"Too many active analysis jobs (limit: {MAX_CONCURRENT_ANALYSIS})",
+        )
 
     # Run analysis in a background thread
     loop.run_in_executor(
@@ -46,7 +51,7 @@ async def start_analysis(req: AnalysisRequest):
 
 
 @router.get("/analysis/{job_id}/progress")
-async def analysis_progress(job_id: str):
+async def analysis_progress(job_id: str, request: Request):
     """SSE stream of progress events."""
     job = get_job(job_id)
     if not job:
@@ -54,6 +59,8 @@ async def analysis_progress(job_id: str):
 
     async def event_stream():
         while True:
+            if await request.is_disconnected():
+                break
             try:
                 msg = await asyncio.wait_for(job.queue.get(), timeout=30.0)
                 event_type = msg["event"]
@@ -62,6 +69,17 @@ async def analysis_progress(job_id: str):
                 if event_type in ("done", "error", "cancelled"):
                     break
             except asyncio.TimeoutError:
+                # Recover terminal states even if the terminal event was dropped.
+                if job.status == JobStatus.DONE and job.result is not None:
+                    yield f"event: done\ndata: {json.dumps(job.result)}\n\n"
+                    break
+                if job.status == JobStatus.FAILED:
+                    payload = {"message": job.error or "Analysis failed"}
+                    yield f"event: error\ndata: {json.dumps(payload)}\n\n"
+                    break
+                if job.status == JobStatus.CANCELLED:
+                    yield "event: cancelled\ndata: {}\n\n"
+                    break
                 yield f"event: ping\ndata: {{}}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

@@ -1,11 +1,10 @@
 """Threaded analysis runner with progress callbacks for SSE."""
 
-import asyncio
 import json
 from pathlib import Path
 
 from backend.config import SPIDEY_META_DIR
-from backend.tasks import Job, JobStatus, emit_sync
+from backend.tasks import Job, JobStatus, emit_sync, set_job_status
 
 # Import the core analysis engine
 import spidey_cutter
@@ -42,22 +41,25 @@ def run_analysis(job: Job, video_path: str):
             "detail": detail if isinstance(detail, (str, dict)) else str(detail),
         })
 
-    job.status = JobStatus.RUNNING
+    if job.cancel_event.is_set():
+        set_job_status(job, JobStatus.CANCELLED)
+        emit_sync(job, "cancelled", {})
+        return
+
+    set_job_status(job, JobStatus.RUNNING)
     try:
         result = spidey_cutter.analyze_video(
             video_path, model=job.model, on_progress=on_progress
         )
-        job.result = result
-        job.status = JobStatus.DONE
+        set_job_status(job, JobStatus.DONE, result=result)
 
         # Persist highlights
         save_highlights(job.video_id, result)
 
         emit_sync(job, "done", result)
     except InterruptedError:
-        job.status = JobStatus.CANCELLED
+        set_job_status(job, JobStatus.CANCELLED)
         emit_sync(job, "cancelled", {})
     except Exception as exc:
-        job.error = str(exc)
-        job.status = JobStatus.FAILED
+        set_job_status(job, JobStatus.FAILED, error=str(exc))
         emit_sync(job, "error", {"message": str(exc)})

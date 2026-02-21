@@ -230,6 +230,32 @@ def extract_frame(video_path: str, timestamp: float, output_path: str) -> bool:
     return result.returncode == 0 and os.path.exists(output_path)
 
 
+def extract_sampled_frames_batch(video_path: str, duration: float, tmpdir: str) -> list[tuple[float, str]]:
+    """
+    Extract sampled frames in a single ffmpeg invocation.
+    Returns list of (timestamp, frame_path).
+    """
+    pattern = os.path.join(tmpdir, "frame_%06d.jpg")
+    result = run([
+        FFMPEG, "-y",
+        "-i", video_path,
+        "-vf", f"fps=1/{FRAME_INTERVAL},scale=960:-2",
+        "-q:v", "5",
+        pattern,
+    ])
+    if result.returncode != 0:
+        return []
+
+    frame_paths = sorted(Path(tmpdir).glob("frame_*.jpg"))
+    sampled = []
+    for i, frame in enumerate(frame_paths):
+        ts = float(i * FRAME_INTERVAL)
+        if ts > duration:
+            break
+        sampled.append((ts, str(frame)))
+    return sampled
+
+
 def _parse_vision_response(text: str) -> dict:
     """Parse JSON from a vision model response, stripping markdown fences."""
     text = text.strip()
@@ -357,8 +383,8 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str,
     Sample frames across the video and return timestamps rated as highlights.
     on_progress(phase, current, total, detail) — optional callback.
     """
-    total_frames = int(duration / FRAME_INTERVAL)
-    print(f"  Analyzing {total_frames} frames with {MODEL_LABELS[model]}...")
+    estimated_frames = int(duration / FRAME_INTERVAL)
+    print(f"  Analyzing ~{estimated_frames} frames with {MODEL_LABELS[model]}...")
 
     # Build the right callable for this model
     if model == "gemini":
@@ -372,30 +398,40 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str,
         def analyze_fn(frame_path):
             return analyze_frame_ollama(tag, frame_path)
 
+    def process_frame(i: int, total_frames: int, ts: float, frame_path: str):
+        result = normalize_vision_result(analyze_fn(frame_path))
+
+        if result["score"] >= HIGHLIGHT_THRESH:
+            hits.append(float(ts))
+            hh, mm, ss = int(ts // 3600), int((ts % 3600) // 60), ts % 60
+            print(f"    ✓ {hh:02d}:{mm:02d}:{ss:05.2f}  "
+                  f"[{result['type']}] {result['score']}/10 — {result['reason']}")
+
+        if on_progress:
+            on_progress("visual", i + 1, total_frames, {
+                "timestamp": float(ts),
+                "result": result,
+            })
+
+        if (i + 1) % 100 == 0:
+            print(f"    ... {i+1}/{total_frames} frames done")
+
     hits = []
     with tempfile.TemporaryDirectory() as tmpdir:
-        for i, ts in enumerate(range(0, int(duration), FRAME_INTERVAL)):
-            frame_path = os.path.join(tmpdir, "frame.jpg")
-
-            if not extract_frame(video_path, float(ts), frame_path):
-                continue
-
-            result = normalize_vision_result(analyze_fn(frame_path))
-
-            if result["score"] >= HIGHLIGHT_THRESH:
-                hits.append(float(ts))
-                hh, mm, ss = int(ts // 3600), int((ts % 3600) // 60), ts % 60
-                print(f"    ✓ {hh:02d}:{mm:02d}:{ss:05.2f}  "
-                      f"[{result['type']}] {result['score']}/10 — {result['reason']}")
-
-            if on_progress:
-                on_progress("visual", i + 1, total_frames, {
-                    "timestamp": float(ts),
-                    "result": result,
-                })
-
-            if (i + 1) % 100 == 0:
-                print(f"    ... {i+1}/{total_frames} frames done")
+        sampled = extract_sampled_frames_batch(video_path, duration, tmpdir)
+        if sampled:
+            total_frames = len(sampled)
+            print(f"  Extracted {total_frames} sampled frame(s) in one pass")
+            for i, (ts, frame_path) in enumerate(sampled):
+                process_frame(i, total_frames, ts, frame_path)
+        else:
+            print("  Warning: batch frame extraction failed, falling back to per-frame mode")
+            total_frames = estimated_frames
+            for i, ts in enumerate(range(0, int(duration), FRAME_INTERVAL)):
+                frame_path = os.path.join(tmpdir, f"frame_{i:06d}.jpg")
+                if not extract_frame(video_path, float(ts), frame_path):
+                    continue
+                process_frame(i, total_frames, float(ts), frame_path)
 
     print(f"  Found {len(hits)} visual highlights")
     return hits

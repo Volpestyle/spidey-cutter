@@ -66,9 +66,14 @@ python spidey_reencode_h265.py "D:/SPIDEY CLIPS/recording.mkv"
 # Re-encode all raw recordings in CLIPS_DIR
 python spidey_reencode_h265.py --all
 
+# Force NVIDIA GPU encode (if ffmpeg has hevc_nvenc)
+python spidey_reencode_h265.py --all --encoder hevc_nvenc
+
 # Re-encode and replace source files in-place
 python spidey_reencode_h265.py --all --replace
 ```
+
+`spidey_reencode_h265.py` now defaults to `--encoder auto`, which tries `hevc_nvenc` first and falls back to `libx265` if unavailable or if GPU encoding fails.
 
 ## Config
 
@@ -82,4 +87,3 @@ Edit the constants at the top of `spidey_cutter.py`:
 | `PADDING_SECS` | `15` | Seconds of padding around each hit |
 | `MERGE_GAP` | `45` | Merge hits within this many seconds |
 | `AUDIO_MULTIPLIER` | `2.2` | RMS threshold multiplier for hype detection |
-

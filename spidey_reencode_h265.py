@@ -25,6 +25,71 @@ def run(cmd: list) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
+def ffmpeg_supports_encoder(encoder: str) -> bool:
+    """Return True if ffmpeg advertises the requested encoder."""
+    result = run([FFMPEG, "-hide_banner", "-encoders"])
+    if result.returncode != 0:
+        return False
+    return encoder in (result.stdout or "")
+
+
+def resolve_encoder(encoder: str) -> str:
+    """Resolve 'auto' to the best available encoder."""
+    if encoder != "auto":
+        return encoder
+    if ffmpeg_supports_encoder("hevc_nvenc"):
+        return "hevc_nvenc"
+    return "libx265"
+
+
+def build_encode_cmd(
+    video_path: Path,
+    output_path: Path,
+    encoder: str,
+    crf: int,
+    preset: str,
+    audio_bitrate: str,
+) -> list[str]:
+    base = [FFMPEG, "-y", "-i", str(video_path)]
+    if encoder == "hevc_nvenc":
+        # Use constant-quality VBR mode for GPU encode quality comparable to CRF workflows.
+        return base + [
+            "-c:v", "hevc_nvenc",
+            "-rc:v", "vbr",
+            "-cq:v", str(crf),
+            "-b:v", "0",
+            "-preset", preset,
+            "-c:a", "aac",
+            "-b:a", audio_bitrate,
+            str(output_path),
+        ]
+    return base + [
+        "-c:v", "libx265",
+        "-crf", str(crf),
+        "-preset", preset,
+        "-c:a", "aac",
+        "-b:a", audio_bitrate,
+        str(output_path),
+    ]
+
+
+def run_encode(
+    video_path: Path,
+    output_path: Path,
+    encoder: str,
+    crf: int,
+    preset: str,
+    audio_bitrate: str,
+) -> tuple[bool, str]:
+    result = run(build_encode_cmd(video_path, output_path, encoder, crf, preset, audio_bitrate))
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout).strip() or "ffmpeg encode failed"
+        return False, err
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        return False, "output file missing or empty"
+    return True, ""
+
+
 def h265_target_path(video_path: Path) -> Path:
     return video_path.parent / f"{video_path.stem}_h265.mkv"
 
@@ -34,6 +99,7 @@ def reencode_video(
     crf: int,
     preset: str,
     audio_bitrate: str,
+    encoder: str,
     replace: bool,
 ) -> bool:
     if not video_path.exists():
@@ -49,27 +115,33 @@ def reencode_video(
         print(f"Skipping {video_path.name}: {final_output.name} already exists")
         return True
 
-    print(f"\nEncoding {video_path.name} -> {encode_output.name}")
-    result = run([
-        FFMPEG, "-y",
-        "-i", str(video_path),
-        "-c:v", "libx265",
-        "-crf", str(crf),
-        "-preset", preset,
-        "-c:a", "aac",
-        "-b:a", audio_bitrate,
-        str(encode_output),
-    ])
+    selected_encoder = resolve_encoder(encoder)
+    print(f"\nEncoding {video_path.name} -> {encode_output.name} [{selected_encoder}]")
+    ok, err = run_encode(
+        video_path,
+        encode_output,
+        selected_encoder,
+        crf=crf,
+        preset=preset,
+        audio_bitrate=audio_bitrate,
+    )
 
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout).strip() or "ffmpeg encode failed"
-        print(f"  Failed: {err}")
+    if not ok and encoder == "auto" and selected_encoder != "libx265":
         if temp_output.exists():
             temp_output.unlink()
-        return False
+        print(f"  Warning: {selected_encoder} failed ({err}); retrying with libx265")
+        ok, err = run_encode(
+            video_path,
+            encode_output,
+            "libx265",
+            crf=crf,
+            preset=preset,
+            audio_bitrate=audio_bitrate,
+        )
+        selected_encoder = "libx265"
 
-    if not encode_output.exists() or encode_output.stat().st_size == 0:
-        print("  Failed: output file missing or empty")
+    if not ok:
+        print(f"  Failed: {err}")
         if temp_output.exists():
             temp_output.unlink()
         return False
@@ -79,7 +151,10 @@ def reencode_video(
 
     new_size = final_output.stat().st_size
     pct = (100 * new_size / original_size) if original_size else 0
-    print(f"  Done: {original_size/1e9:.1f} GB -> {new_size/1e9:.1f} GB ({pct:.0f}% of original)")
+    print(
+        f"  Done ({selected_encoder}): "
+        f"{original_size/1e9:.1f} GB -> {new_size/1e9:.1f} GB ({pct:.0f}% of original)"
+    )
     return True
 
 
@@ -108,6 +183,12 @@ def main():
     parser.add_argument("--crf", type=int, default=28, help="x265 CRF value (default: 28)")
     parser.add_argument("--preset", default="medium", help="x265 preset (default: medium)")
     parser.add_argument(
+        "--encoder",
+        choices=["auto", "hevc_nvenc", "libx265"],
+        default="auto",
+        help="Video encoder (default: auto; prefers hevc_nvenc then falls back to libx265)",
+    )
+    parser.add_argument(
         "--audio-bitrate",
         default="128k",
         help="AAC audio bitrate (default: 128k)",
@@ -128,6 +209,15 @@ def main():
         print(f"Error: ffmpeg not found at configured path: {FFMPEG}")
         sys.exit(1)
 
+    if args.encoder == "hevc_nvenc" and not ffmpeg_supports_encoder("hevc_nvenc"):
+        print("Error: ffmpeg does not support hevc_nvenc on this system.")
+        print("Use --encoder libx265 or --encoder auto.")
+        sys.exit(1)
+
+    resolved = resolve_encoder(args.encoder)
+    if args.encoder == "auto":
+        print(f"Encoder auto-selected: {resolved}")
+
     failures = 0
     if args.all:
         min_size_bytes = int(args.min_gb * 1_000_000_000)
@@ -144,6 +234,7 @@ def main():
                 crf=args.crf,
                 preset=args.preset,
                 audio_bitrate=args.audio_bitrate,
+                encoder=args.encoder,
                 replace=args.replace,
             )
             failures += 0 if ok else 1
@@ -153,6 +244,7 @@ def main():
             crf=args.crf,
             preset=args.preset,
             audio_bitrate=args.audio_bitrate,
+            encoder=args.encoder,
             replace=args.replace,
         )
         failures += 0 if ok else 1

@@ -35,3 +35,5 @@ MODELS = {
     "gemini":    {"label": "Gemini 2.0 Flash",       "type": "cloud"},
     "claude":    {"label": "Claude Haiku 4.5",        "type": "cloud"},
 }
+
+MAX_CONCURRENT_ANALYSIS = 2
