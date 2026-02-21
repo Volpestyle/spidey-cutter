@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""
+spidey_cutter.py
+----------------
+Auto-detects highlights in raw Spider-Man gameplay footage using:
+  - Vision AI (kills, combos, clutch survival moments)
+  - ffmpeg audio RMS analysis (voice chat laughter/hype spikes)
+
+Then cuts those moments with ±15s padding into individual clip files.
+Optionally re-encodes the raw at lower quality to save space.
+
+Usage:
+    python spidey_cutter.py "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
+    python spidey_cutter.py --model gemini "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
+    python spidey_cutter.py --degrade-raw "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
+    python spidey_cutter.py --all
+    python spidey_cutter.py --all --model gemini --degrade-raw
+
+Model options (--model):
+    ollama-7b  — Qwen2.5-VL 7B  (FREE, local, ~2-3s/frame on 4080 Super)  requires Ollama
+    ollama-3b  — Qwen2.5-VL 3B  (FREE, local, ~1s/frame on 4080 Super)    requires Ollama
+    gemini     — Gemini 2.0 Flash ($0.10/1M in, ~$0.65/video)             requires GOOGLE_API_KEY
+    claude     — Claude Haiku 4.5 ($1.00/1M in, ~$7.50/video)             requires ANTHROPIC_API_KEY
+
+Ollama setup (one-time):
+    1. Install Ollama from https://ollama.com
+    2. ollama pull qwen2.5vl:7b   (or qwen2.5vl:3b for faster/lighter)
+    3. ollama serve   (or it runs automatically after install)
+
+Requirements:
+    pip install anthropic google-genai ollama
+"""
+
+import os
+import sys
+import json
+import base64
+import struct
+import wave
+import tempfile
+import argparse
+import subprocess
+from pathlib import Path
+
+# ── Paths ─────────────────────────────────────────────────────────────────────
+CLIPS_DIR  = r"D:\SPIDEY CLIPS"
+FFMPEG     = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffmpeg.exe"
+FFPROBE    = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffprobe.exe"
+OUTPUT_DIR = os.path.join(CLIPS_DIR, "auto-highlights")
+
+# ── Tuning ────────────────────────────────────────────────────────────────────
+FRAME_INTERVAL   = 2    # analyze one frame every N seconds (2s catches the kill ✕ icon)
+HIGHLIGHT_THRESH = 6    # vision score threshold (0-10) to count as a highlight
+PADDING_SECS     = 15   # seconds of context to keep before/after each hit
+MERGE_GAP        = 45   # merge hits within this many seconds into one clip
+AUDIO_MULTIPLIER = 2.2  # RMS must be this many × median to count as hype audio
+# ──────────────────────────────────────────────────────────────────────────────
+
+FRAME_PROMPT = (
+    "This is a frame from a Marvel Rivals gameplay recording. "
+    "The player is Spider-Man. Rate it as a highlight from 0 to 10.\n\n"
+
+    "Score 9-10 — KILL CONFIRMED. Look for ANY of these:\n"
+    "  • A red circle with an X (✕) icon on screen — this is the elimination marker\n"
+    "  • Kill feed (top-right corner) showing character portraits linked by an arrow →, "
+    "    especially if the rightmost portrait matches a name visible in the scene\n"
+    "  • An enemy name tag disappearing or an enemy ragdolling/collapsing\n"
+    "  • 'Elimination' or 'KO' text banner anywhere on screen\n\n"
+
+    "Score 7-8 — HIGH ACTION. Look for:\n"
+    "  • Spider-Man mid-air attacking an enemy at close range\n"
+    "  • Enemy health bar nearly empty (red, low)\n"
+    "  • Multiple enemies on screen being engaged simultaneously\n"
+    "  • Ultimate ability animation (large VFX, screen flash, ability bar depleted)\n\n"
+
+    "Score 5-6 — CLUTCH / INTERESTING:\n"
+    "  • Player health bar (bottom center, format: NNN/250) below 60 HP\n"
+    "  • Spider-Man being hit, stunned, or in a dangerous situation\n"
+    "  • Objective zone being contested (payload/point visible)\n\n"
+
+    "Score 0-2 — NOT A HIGHLIGHT:\n"
+    "  • Spider-Man swinging through empty air with no enemies nearby\n"
+    "  • Menu, scoreboard, loading screen, spawn room, or cutscene\n"
+    "  • Spectating another player\n"
+    "  • Standing idle, no combat\n\n"
+
+    "Reply ONLY with JSON (no markdown, no explanation): "
+    '{"score": <0-10>, "type": "<kill|action|clutch|nothing>", "reason": "<5 words max>"}'
+)
+
+
+def run(cmd: list) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def get_duration(video_path: str) -> float:
+    result = run([
+        FFPROBE, "-v", "quiet",
+        "-print_format", "json",
+        "-show_format", video_path
+    ])
+    return float(json.loads(result.stdout)["format"]["duration"])
+
+
+# ── Audio analysis ─────────────────────────────────────────────────────────────
+
+def find_hype_moments(video_path: str) -> list:
+    """
+    Extract audio as 8kHz mono WAV, compute 1-second RMS windows,
+    return timestamps that are significantly louder than the median.
+    These are voice chat moments — laughter, hype, lots of talking.
+    """
+    print("  Extracting audio for hype detection...")
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        wav_path = tmp.name
+
+    try:
+        result = run([
+            FFMPEG, "-y", "-i", video_path,
+            "-vn",
+            "-acodec", "pcm_s16le",
+            "-ar", "8000",   # 8kHz mono — tiny file, fast to process
+            "-ac", "1",
+            wav_path
+        ])
+        if result.returncode != 0 or not os.path.exists(wav_path):
+            print("  Warning: audio extraction failed, skipping audio analysis")
+            return []
+
+        rms_by_second = []
+        with wave.open(wav_path, "rb") as wf:
+            sr = wf.getframerate()
+            window = sr  # 1 second of samples
+            while True:
+                raw = wf.readframes(window)
+                if len(raw) < window * 2:
+                    break
+                samples = struct.unpack(f"{len(raw)//2}h", raw)
+                rms = (sum(s * s for s in samples) / len(samples)) ** 0.5
+                rms_by_second.append(rms)
+
+        if not rms_by_second:
+            return []
+
+        sorted_rms = sorted(rms_by_second)
+        median_rms = sorted_rms[len(sorted_rms) // 2]
+        threshold  = median_rms * AUDIO_MULTIPLIER
+
+        # Collect timestamps above threshold, deduplicate within 5s
+        hits = []
+        for i, rms in enumerate(rms_by_second):
+            if rms > threshold:
+                ts = float(i)
+                if not hits or ts - hits[-1] > 5.0:
+                    hits.append(ts)
+
+        print(f"  Found {len(hits)} hype audio moments")
+        return hits
+
+    finally:
+        if os.path.exists(wav_path):
+            os.remove(wav_path)
+
+
+# ── Visual analysis ────────────────────────────────────────────────────────────
+
+def extract_frame(video_path: str, timestamp: float, output_path: str) -> bool:
+    """Extract a single downscaled frame as JPEG at the given timestamp."""
+    result = run([
+        FFMPEG, "-y",
+        "-ss", str(timestamp),
+        "-i", video_path,
+        "-vframes", "1",
+        "-vf", "scale=960:-2",   # ~960px wide reduces token cost
+        "-q:v", "5",
+        output_path
+    ])
+    return result.returncode == 0 and os.path.exists(output_path)
+
+
+def _parse_vision_response(text: str) -> dict:
+    """Parse JSON from a vision model response, stripping markdown fences."""
+    text = text.strip()
+    if "```" in text:
+        text = text.split("```")[1].lstrip("json").strip()
+    return json.loads(text)
+
+
+def analyze_frame_claude(client, frame_path: str) -> dict:
+    """Ask Claude Haiku to rate this frame. Returns {"score", "type", "reason"}."""
+    import anthropic as _anthropic
+    with open(frame_path, "rb") as f:
+        image_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
+
+    response = client.messages.create(
+        model="claude-haiku-4-5",
+        max_tokens=200,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/jpeg", "data": image_b64
+                }},
+                {"type": "text", "text": FRAME_PROMPT}
+            ]
+        }]
+    )
+    try:
+        return _parse_vision_response(response.content[0].text)
+    except Exception:
+        return {"score": 0, "type": "nothing", "reason": "parse error"}
+
+
+def analyze_frame_gemini(client, frame_path: str) -> dict:
+    """Ask Gemini 2.0 Flash to rate this frame. Returns {"score", "type", "reason"}."""
+    from google.genai import types as gtypes
+    with open(frame_path, "rb") as f:
+        image_bytes = f.read()
+
+    response = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=[
+            gtypes.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+            FRAME_PROMPT,
+        ]
+    )
+    try:
+        return _parse_vision_response(response.text)
+    except Exception:
+        return {"score": 0, "type": "nothing", "reason": "parse error"}
+
+
+def analyze_frame_ollama(model_tag: str, frame_path: str) -> dict:
+    """Ask a local Ollama vision model to rate this frame. No API key needed."""
+    import ollama
+    with open(frame_path, "rb") as f:
+        image_bytes = f.read()
+
+    response = ollama.chat(
+        model=model_tag,
+        messages=[{
+            "role": "user",
+            "content": FRAME_PROMPT,
+            "images": [image_bytes],
+        }]
+    )
+    try:
+        return _parse_vision_response(response["message"]["content"])
+    except Exception:
+        return {"score": 0, "type": "nothing", "reason": "parse error"}
+
+
+MODEL_LABELS = {
+    "gemini":    "Gemini 2.0 Flash",
+    "claude":    "Claude Haiku 4.5",
+    "ollama-7b": "Qwen2.5-VL 7B (local)",
+    "ollama-3b": "Qwen2.5-VL 3B (local)",
+}
+
+OLLAMA_TAGS = {
+    "ollama-7b": "qwen2.5vl:7b",
+    "ollama-3b": "qwen2.5vl:3b",
+}
+
+
+def find_visual_highlights(video_path: str, duration: float, client, model: str) -> list:
+    """Sample frames across the video and return timestamps rated as highlights."""
+    total_frames = int(duration / FRAME_INTERVAL)
+    print(f"  Analyzing {total_frames} frames with {MODEL_LABELS[model]}...")
+
+    # Build the right callable for this model
+    if model == "gemini":
+        def analyze_fn(frame_path):
+            return analyze_frame_gemini(client, frame_path)
+    elif model == "claude":
+        def analyze_fn(frame_path):
+            return analyze_frame_claude(client, frame_path)
+    else:  # ollama-7b / ollama-3b
+        tag = OLLAMA_TAGS[model]
+        def analyze_fn(frame_path):
+            return analyze_frame_ollama(tag, frame_path)
+
+    hits = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for i, ts in enumerate(range(0, int(duration), FRAME_INTERVAL)):
+            frame_path = os.path.join(tmpdir, "frame.jpg")
+
+            if not extract_frame(video_path, float(ts), frame_path):
+                continue
+
+            result = analyze_fn(frame_path)
+
+            if result["score"] >= HIGHLIGHT_THRESH:
+                hits.append(float(ts))
+                hh, mm, ss = int(ts // 3600), int((ts % 3600) // 60), ts % 60
+                print(f"    ✓ {hh:02d}:{mm:02d}:{ss:05.2f}  "
+                      f"[{result['type']}] {result['score']}/10 — {result['reason']}")
+
+            if (i + 1) % 100 == 0:
+                print(f"    ... {i+1}/{total_frames} frames done")
+
+    print(f"  Found {len(hits)} visual highlights")
+    return hits
+
+
+# ── Clip assembly ──────────────────────────────────────────────────────────────
+
+def merge_timestamps(timestamps: list, gap: float, padding: float, duration: float) -> list:
+    """
+    Cluster nearby timestamps, apply padding, merge overlapping padded windows.
+    Returns list of (start_sec, end_sec) tuples.
+    """
+    if not timestamps:
+        return []
+
+    ts = sorted(timestamps)
+    clusters = []
+    cs, ce = ts[0], ts[0]
+    for t in ts[1:]:
+        if t - ce <= gap:
+            ce = t
+        else:
+            clusters.append((cs, ce))
+            cs, ce = t, t
+    clusters.append((cs, ce))
+
+    # Apply padding and clamp
+    padded = [(max(0.0, s - padding), min(duration, e + padding)) for s, e in clusters]
+
+    # Merge overlapping
+    merged = [list(padded[0])]
+    for s, e in padded[1:]:
+        if s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+
+    return [(s, e) for s, e in merged]
+
+
+def cut_clip(video_path: str, start: float, end: float, output_path: str):
+    """
+    Fast lossless cut. Not frame-perfect but starts at nearest keyframe
+    (usually within a second). Much faster than re-encoding.
+    """
+    run([
+        FFMPEG, "-y",
+        "-ss", str(start),
+        "-to", str(end),
+        "-i", video_path,
+        "-c", "copy",
+        output_path
+    ])
+
+
+# ── Raw degradation ────────────────────────────────────────────────────────────
+
+def degrade_raw(video_path: str):
+    """
+    Re-encode the raw file as H.265 CRF 28 — roughly 60-70% smaller,
+    still looks good at full res. Replaces the original file in-place.
+
+    Before running this on a file, make sure you've confirmed the
+    highlight cuts are good — the raw will be replaced permanently.
+    """
+    p = Path(video_path)
+    tmp_path = str(p.parent / (p.stem + "_h265_tmp.mkv"))
+
+    print(f"\n  Re-encoding {p.name} → H.265 CRF 28 (this takes a while)...")
+    result = run([
+        FFMPEG, "-y",
+        "-i", video_path,
+        "-c:v", "libx265",
+        "-crf", "28",
+        "-preset", "medium",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        tmp_path
+    ])
+
+    if result.returncode == 0 and os.path.exists(tmp_path):
+        original_size = os.path.getsize(video_path)
+        new_size      = os.path.getsize(tmp_path)
+        os.replace(tmp_path, video_path)
+        print(f"  Done: {original_size/1e9:.1f} GB → {new_size/1e9:.1f} GB "
+              f"({100*new_size/original_size:.0f}% of original)")
+    else:
+        print(f"  Re-encode failed. Original file untouched.")
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+# ── Main pipeline ──────────────────────────────────────────────────────────────
+
+def make_client(model: str):
+    """Instantiate the appropriate API client. Ollama needs no client object."""
+    if model == "gemini":
+        import google.genai as genai
+        return genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+    elif model == "claude":
+        import anthropic
+        return anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+    else:
+        return None  # ollama-7b / ollama-3b: no client needed
+
+
+def process_video(video_path: str, do_degrade: bool = False, model: str = "claude"):
+    p = Path(video_path)
+    print(f"\n{'═'*60}")
+    print(f"  {p.name}")
+    print(f"  {p.stat().st_size/1e9:.1f} GB")
+    print(f"{'═'*60}")
+
+    client = make_client(model)
+
+    duration = get_duration(video_path)
+    h, m, s  = int(duration//3600), int((duration%3600)//60), duration%60
+    print(f"  Duration: {h:02d}:{m:02d}:{s:05.2f}")
+
+    # 1. Audio
+    print("\n[1/3] Audio hype detection...")
+    audio_hits = find_hype_moments(video_path)
+
+    # 2. Visual
+    print(f"\n[2/3] Visual highlight detection ({model})...")
+    visual_hits = find_visual_highlights(video_path, duration, client, model)
+
+    # 3. Cut
+    all_hits = sorted(set(visual_hits + audio_hits))
+    clips    = merge_timestamps(all_hits, gap=MERGE_GAP, padding=PADDING_SECS, duration=duration)
+
+    print(f"\n[3/3] Cutting {len(clips)} clips...")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    for idx, (start, end) in enumerate(clips):
+        out_name = f"{p.stem}_hl_{idx+1:02d}.mkv"
+        out_path = os.path.join(OUTPUT_DIR, out_name)
+        sh, sm, ss = int(start//3600), int((start%3600)//60), start%60
+        eh, em, es = int(end//3600),   int((end%3600)//60),   end%60
+        print(f"  [{idx+1}/{len(clips)}] {sh:02d}:{sm:02d}:{ss:05.2f} → "
+              f"{eh:02d}:{em:02d}:{es:05.2f}  ({end-start:.0f}s)  →  {out_name}")
+        cut_clip(video_path, start, end, out_path)
+
+    print(f"\n  Clips saved to: {OUTPUT_DIR}")
+
+    # 4. Degrade
+    if do_degrade:
+        print("\n[4/4] Degrading raw...")
+        degrade_raw(video_path)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Spidey Clips auto-editor — AI highlight detection + cutting"
+    )
+    parser.add_argument("video", nargs="?", help="Path to a raw .mkv to process")
+    parser.add_argument(
+        "--model",
+        choices=["ollama-7b", "ollama-3b", "gemini", "claude"],
+        default="ollama-7b",
+        help=(
+            "Vision model (default: ollama-7b). "
+            "ollama-7b/3b=local free Qwen2.5-VL, "
+            "gemini=Gemini 2.0 Flash (~$0.65/video), "
+            "claude=Haiku 4.5 (~$7.50/video)"
+        )
+    )
+    parser.add_argument(
+        "--degrade-raw", action="store_true",
+        help="After cutting highlights, re-encode the raw at lower quality to save space"
+    )
+    parser.add_argument(
+        "--all", action="store_true",
+        help="Process all large raw MKV files in CLIPS_DIR (no cut-merged in name, >1GB)"
+    )
+    args = parser.parse_args()
+
+    # Check API keys — Ollama runs locally so needs neither
+    if args.model == "gemini":
+        if not os.environ.get("GOOGLE_API_KEY"):
+            print("Error: GOOGLE_API_KEY is not set.")
+            print("Get a free key at: https://aistudio.google.com/apikey")
+            print("Then run:  set GOOGLE_API_KEY=AIza...")
+            sys.exit(1)
+    elif args.model == "claude":
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            print("Error: ANTHROPIC_API_KEY is not set.")
+            print("Run:  set ANTHROPIC_API_KEY=sk-ant-...")
+            sys.exit(1)
+    else:  # ollama-7b / ollama-3b
+        import ollama as _ollama
+        tag = OLLAMA_TAGS[args.model]
+        try:
+            _ollama.show(tag)
+        except Exception:
+            print(f"Error: Ollama model '{tag}' not found locally.")
+            print(f"Run:  ollama pull {tag}")
+            print("Also make sure Ollama is running (ollama serve).")
+            sys.exit(1)
+
+    if args.all:
+        raws = sorted(
+            (f for f in Path(CLIPS_DIR).glob("*.mkv")
+             if "cut-merged" not in f.name
+             and "_hl_" not in f.name
+             and "_h265" not in f.name
+             and f.stat().st_size > 1_000_000_000),
+            key=lambda f: f.stat().st_size, reverse=True
+        )
+        if not raws:
+            print("No unprocessed raw files found.")
+            return
+        print(f"Found {len(raws)} raw files:")
+        for r in raws:
+            print(f"  {r.name}  ({r.stat().st_size/1e9:.1f} GB)")
+        print()
+        for r in raws:
+            process_video(str(r), do_degrade=args.degrade_raw, model=args.model)
+
+    elif args.video:
+        process_video(args.video, do_degrade=args.degrade_raw, model=args.model)
+
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()

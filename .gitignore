@@ -1,0 +1,7 @@
+*.mkv
+*.mp4
+*.wav
+auto-highlights/
+__pycache__/
+*.pyc
+.env
