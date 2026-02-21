@@ -8,7 +8,7 @@ import type {
   ProgressEvent,
   Clip,
 } from "../types";
-import { apiFetch, apiPost, apiPut } from "../api/client";
+import { apiFetch, apiPost, apiPut, apiDelete } from "../api/client";
 
 interface VideoStore {
   // Video list
@@ -26,6 +26,7 @@ interface VideoStore {
   analysisProgress: ProgressEvent | null;
   analysisRunning: boolean;
   startAnalysis: (model: string) => Promise<string>;
+  cancelAnalysis: () => Promise<void>;
   setProgress: (p: ProgressEvent | null) => void;
   setAnalysisDone: (result: AnalysisResult) => void;
   setAnalysisRunning: (running: boolean) => void;
@@ -83,6 +84,17 @@ export const useVideoStore = create<VideoStore>((set, get) => ({
       analysisProgress: null,
     });
     return res.job_id;
+  },
+
+  async cancelAnalysis() {
+    const jobId = get().analysisJobId;
+    if (!jobId) return;
+    try {
+      await apiDelete(`/analysis/${jobId}`);
+    } catch {
+      // Job may already be finished — ignore
+    }
+    set({ analysisRunning: false, analysisProgress: null, analysisJobId: null });
   },
 
   setProgress(p) {

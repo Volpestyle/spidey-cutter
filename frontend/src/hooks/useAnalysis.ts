@@ -6,6 +6,7 @@ import type { AnalysisResult, ProgressEvent } from "../types";
 export function useAnalysis() {
   const {
     startAnalysis,
+    cancelAnalysis,
     setProgress,
     setAnalysisDone,
     setAnalysisRunning,
@@ -42,5 +43,10 @@ export function useAnalysis() {
     [startAnalysis],
   );
 
-  return { run, analysisRunning, analysisProgress, analysisJobId };
+  const cancel = useCallback(async () => {
+    await cancelAnalysis();
+    setSsePath(null);
+  }, [cancelAnalysis]);
+
+  return { run, cancel, analysisRunning, analysisProgress, analysisJobId };
 }

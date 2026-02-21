@@ -12,7 +12,7 @@ export function AnalysisPanel({
 }) {
   const { selectedVideo, highlights, saveHighlights, cutClips, cutting } =
     useVideoStore();
-  const { run, analysisRunning, analysisProgress } = useAnalysis();
+  const { run, cancel, analysisRunning, analysisProgress } = useAnalysis();
   const { play, stop, playing } = useHighlightReel(videoRef, highlights);
 
   const [models, setModels] = useState<Record<string, ModelInfo>>({});
@@ -84,6 +84,24 @@ export function AnalysisPanel({
         >
           {analysisRunning ? "Analyzing..." : "Analyze"}
         </button>
+
+        {analysisRunning && (
+          <button
+            onClick={cancel}
+            style={{
+              background: "#a33",
+              color: "#fff",
+              border: "none",
+              borderRadius: 4,
+              padding: "6px 16px",
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+        )}
 
         {highlights.length > 0 && (
           <>

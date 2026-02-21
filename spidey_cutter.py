@@ -152,6 +152,9 @@ def find_hype_moments(video_path: str, on_progress=None) -> list:
     """
     print("  Extracting audio for hype detection...")
 
+    if on_progress:
+        on_progress("audio", 0, 1, "Extracting audio...")
+
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         wav_path = tmp.name
 
@@ -179,6 +182,11 @@ def find_hype_moments(video_path: str, on_progress=None) -> list:
                 samples = struct.unpack(f"{len(raw)//2}h", raw)
                 rms = (sum(s * s for s in samples) / len(samples)) ** 0.5
                 rms_by_second.append(rms)
+
+                # Report progress every ~30 seconds so cancellation can be checked
+                if on_progress and len(rms_by_second) % 30 == 0:
+                    on_progress("audio", len(rms_by_second), len(rms_by_second),
+                                "Analyzing audio...")
 
         if not rms_by_second:
             return []
@@ -247,9 +255,24 @@ def normalize_vision_result(result: dict) -> dict:
     return {"score": score, "type": kind or "nothing", "reason": reason or "n/a"}
 
 
-def analyze_frame_claude(client, frame_path: str) -> dict:
-    """Ask Claude Haiku to rate this frame. Returns {"score", "type", "reason"}."""
-    import anthropic as _anthropic
+import time as _time
+
+_FALLBACK_RESULT = {"score": 0, "type": "error", "reason": "api error"}
+
+
+def _safe_analyze_frame(fn, *args, retries: int = 1) -> dict:
+    """Call a frame analysis function with retry on transient errors."""
+    for attempt in range(1 + retries):
+        try:
+            return fn(*args)
+        except Exception as exc:
+            if attempt < retries:
+                _time.sleep(2)
+                continue
+            return {"score": 0, "type": "error", "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _analyze_frame_claude_inner(client, frame_path: str) -> dict:
     with open(frame_path, "rb") as f:
         image_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
 
@@ -266,14 +289,15 @@ def analyze_frame_claude(client, frame_path: str) -> dict:
             ]
         }]
     )
-    try:
-        return _parse_vision_response(response.content[0].text)
-    except Exception:
-        return {"score": 0, "type": "nothing", "reason": "parse error"}
+    return _parse_vision_response(response.content[0].text)
 
 
-def analyze_frame_gemini(client, frame_path: str) -> dict:
-    """Ask Gemini 2.0 Flash to rate this frame. Returns {"score", "type", "reason"}."""
+def analyze_frame_claude(client, frame_path: str) -> dict:
+    """Ask Claude Haiku to rate this frame. Returns {"score", "type", "reason"}."""
+    return _safe_analyze_frame(_analyze_frame_claude_inner, client, frame_path)
+
+
+def _analyze_frame_gemini_inner(client, frame_path: str) -> dict:
     from google.genai import types as gtypes
     with open(frame_path, "rb") as f:
         image_bytes = f.read()
@@ -285,14 +309,15 @@ def analyze_frame_gemini(client, frame_path: str) -> dict:
             FRAME_PROMPT,
         ]
     )
-    try:
-        return _parse_vision_response(response.text)
-    except Exception:
-        return {"score": 0, "type": "nothing", "reason": "parse error"}
+    return _parse_vision_response(response.text)
 
 
-def analyze_frame_ollama(model_tag: str, frame_path: str) -> dict:
-    """Ask a local Ollama vision model to rate this frame. No API key needed."""
+def analyze_frame_gemini(client, frame_path: str) -> dict:
+    """Ask Gemini 2.0 Flash to rate this frame. Returns {"score", "type", "reason"}."""
+    return _safe_analyze_frame(_analyze_frame_gemini_inner, client, frame_path)
+
+
+def _analyze_frame_ollama_inner(model_tag: str, frame_path: str) -> dict:
     import ollama
     with open(frame_path, "rb") as f:
         image_bytes = f.read()
@@ -305,10 +330,12 @@ def analyze_frame_ollama(model_tag: str, frame_path: str) -> dict:
             "images": [image_bytes],
         }]
     )
-    try:
-        return _parse_vision_response(response["message"]["content"])
-    except Exception:
-        return {"score": 0, "type": "nothing", "reason": "parse error"}
+    return _parse_vision_response(response["message"]["content"])
+
+
+def analyze_frame_ollama(model_tag: str, frame_path: str) -> dict:
+    """Ask a local Ollama vision model to rate this frame. No API key needed."""
+    return _safe_analyze_frame(_analyze_frame_ollama_inner, model_tag, frame_path)
 
 
 MODEL_LABELS = {
@@ -484,6 +511,12 @@ def analyze_video(video_path: str, model: str = "ollama-7b", on_progress=None) -
         on_progress("started", 0, 1, {"duration": duration, "model": model})
 
     audio_hits = find_hype_moments(video_path, on_progress=on_progress)
+
+    # Check cancellation between phases
+    if on_progress:
+        on_progress("visual", 0, int(duration / FRAME_INTERVAL),
+                     "Starting visual analysis...")
+
     visual_hits = find_visual_highlights(video_path, duration, client, model,
                                          on_progress=on_progress)
 

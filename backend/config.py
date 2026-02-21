@@ -1,10 +1,19 @@
-"""Configuration — mirrors constants from spidey_cutter.py."""
+"""Configuration — imports shared constants from spidey_cutter, adds backend-only paths."""
 
 from pathlib import Path
 
-CLIPS_DIR = Path(r"D:\SPIDEY CLIPS")
-FFMPEG = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffmpeg.exe"
-FFPROBE = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffprobe.exe"
+from spidey_cutter import (
+    CLIPS_DIR as _CLIPS_DIR,
+    FFMPEG,
+    FFPROBE,
+    FRAME_INTERVAL,
+    HIGHLIGHT_THRESH,
+    PADDING_SECS,
+    MERGE_GAP,
+    AUDIO_MULTIPLIER,
+)
+
+CLIPS_DIR = Path(_CLIPS_DIR)
 OUTPUT_DIR = CLIPS_DIR / "auto-highlights"
 SPIDEY_META_DIR = CLIPS_DIR / ".spidey"
 
@@ -19,13 +28,6 @@ REMUX_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 # Thumbnail cache
 THUMB_CACHE_DIR = SPIDEY_META_DIR / "thumbnails"
 THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-# Analysis tuning (re-exported from spidey_cutter)
-FRAME_INTERVAL = 2
-HIGHLIGHT_THRESH = 6
-PADDING_SECS = 15
-MERGE_GAP = 45
-AUDIO_MULTIPLIER = 2.2
 
 MODELS = {
     "ollama-7b": {"label": "Qwen2.5-VL 7B (local)", "type": "ollama"},
