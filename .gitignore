@@ -5,3 +5,10 @@ auto-highlights/
 __pycache__/
 *.pyc
 .env
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Spidey metadata cache
+.spidey/

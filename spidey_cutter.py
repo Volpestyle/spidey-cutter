@@ -143,11 +143,12 @@ def mark_processed(path: Path, state: dict):
 
 # ── Audio analysis ─────────────────────────────────────────────────────────────
 
-def find_hype_moments(video_path: str) -> list:
+def find_hype_moments(video_path: str, on_progress=None) -> list:
     """
     Extract audio as 8kHz mono WAV, compute 1-second RMS windows,
     return timestamps that are significantly louder than the median.
     These are voice chat moments — laughter, hype, lots of talking.
+    on_progress(phase, current, total, detail) — optional callback.
     """
     print("  Extracting audio for hype detection...")
 
@@ -195,6 +196,9 @@ def find_hype_moments(video_path: str) -> list:
                     hits.append(ts)
 
         print(f"  Found {len(hits)} hype audio moments")
+        if on_progress:
+            on_progress("audio", len(rms_by_second), len(rms_by_second),
+                        f"Found {len(hits)} hype audio moments")
         return hits
 
     finally:
@@ -320,8 +324,12 @@ OLLAMA_TAGS = {
 }
 
 
-def find_visual_highlights(video_path: str, duration: float, client, model: str) -> list:
-    """Sample frames across the video and return timestamps rated as highlights."""
+def find_visual_highlights(video_path: str, duration: float, client, model: str,
+                           on_progress=None) -> list:
+    """
+    Sample frames across the video and return timestamps rated as highlights.
+    on_progress(phase, current, total, detail) — optional callback.
+    """
     total_frames = int(duration / FRAME_INTERVAL)
     print(f"  Analyzing {total_frames} frames with {MODEL_LABELS[model]}...")
 
@@ -352,6 +360,12 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str)
                 hh, mm, ss = int(ts // 3600), int((ts % 3600) // 60), ts % 60
                 print(f"    ✓ {hh:02d}:{mm:02d}:{ss:05.2f}  "
                       f"[{result['type']}] {result['score']}/10 — {result['reason']}")
+
+            if on_progress:
+                on_progress("visual", i + 1, total_frames, {
+                    "timestamp": float(ts),
+                    "result": result,
+                })
 
             if (i + 1) % 100 == 0:
                 print(f"    ... {i+1}/{total_frames} frames done")
@@ -418,6 +432,31 @@ def cut_clip(video_path: str, start: float, end: float, output_path: str) -> boo
     return True
 
 
+# ── Video metadata ─────────────────────────────────────────────────────────
+
+def get_video_info(video_path: str) -> dict:
+    """Return metadata dict for a video file (duration, size, codecs)."""
+    result = run([
+        FFPROBE, "-v", "quiet",
+        "-print_format", "json",
+        "-show_format", "-show_streams", video_path
+    ])
+    if result.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for '{video_path}'")
+    data = json.loads(result.stdout)
+    fmt = data.get("format", {})
+    streams = data.get("streams", [])
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    return {
+        "duration": float(fmt.get("duration", 0)),
+        "size": int(fmt.get("size", 0)),
+        "video_codec": video_stream.get("codec_name", "unknown"),
+        "width": int(video_stream.get("width", 0)),
+        "height": int(video_stream.get("height", 0)),
+        "filename": Path(video_path).name,
+    }
+
+
 # -- Main pipeline -----------------------------------------------------------
 
 def make_client(model: str):
@@ -430,6 +469,41 @@ def make_client(model: str):
         return anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
     else:
         return None  # ollama-7b / ollama-3b: no client needed
+
+
+def analyze_video(video_path: str, model: str = "ollama-7b", on_progress=None) -> dict:
+    """
+    Run audio + visual analysis, return structured result (no cutting).
+    Returns dict with keys: audio_hits, visual_hits, all_hits, highlights, duration.
+    on_progress(phase, current, total, detail) — optional callback for UI progress.
+    """
+    duration = get_duration(video_path)
+    client = make_client(model)
+
+    if on_progress:
+        on_progress("started", 0, 1, {"duration": duration, "model": model})
+
+    audio_hits = find_hype_moments(video_path, on_progress=on_progress)
+    visual_hits = find_visual_highlights(video_path, duration, client, model,
+                                         on_progress=on_progress)
+
+    all_hits = sorted(set(visual_hits + audio_hits))
+    highlights = merge_timestamps(all_hits, gap=MERGE_GAP, padding=PADDING_SECS,
+                                  duration=duration)
+
+    result = {
+        "audio_hits": audio_hits,
+        "visual_hits": visual_hits,
+        "all_hits": all_hits,
+        "highlights": [{"start": s, "end": e} for s, e in highlights],
+        "duration": duration,
+        "model": model,
+    }
+
+    if on_progress:
+        on_progress("done", 1, 1, result)
+
+    return result
 
 
 def process_video(video_path: str, model: str = "ollama-7b") -> bool:
