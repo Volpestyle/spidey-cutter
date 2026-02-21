@@ -7,14 +7,12 @@ Auto-detects highlights in raw Spider-Man gameplay footage using:
   - ffmpeg audio RMS analysis (voice chat laughter/hype spikes)
 
 Then cuts those moments with ±15s padding into individual clip files.
-Optionally re-encodes the raw at lower quality to save space.
 
 Usage:
     python spidey_cutter.py "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
     python spidey_cutter.py --model gemini "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
-    python spidey_cutter.py --degrade-raw "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
     python spidey_cutter.py --all
-    python spidey_cutter.py --all --model gemini --degrade-raw
+    python spidey_cutter.py --all --model gemini
 
 Model options (--model):
     ollama-7b  — Qwen2.5-VL 7B  (FREE, local, ~2-3s/frame on 4080 Super)  requires Ollama
@@ -47,6 +45,7 @@ CLIPS_DIR  = r"D:\SPIDEY CLIPS"
 FFMPEG     = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffmpeg.exe"
 FFPROBE    = r"C:\Users\volpe\Downloads\LosslessCut-win-x64 (1)\resources\ffprobe.exe"
 OUTPUT_DIR = os.path.join(CLIPS_DIR, "auto-highlights")
+PROCESSED_STATE_FILE = os.path.join(OUTPUT_DIR, "processed_raws.json")
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
 FRAME_INTERVAL   = 2    # analyze one frame every N seconds (2s catches the kill ✕ icon)
@@ -99,7 +98,47 @@ def get_duration(video_path: str) -> float:
         "-print_format", "json",
         "-show_format", video_path
     ])
-    return float(json.loads(result.stdout)["format"]["duration"])
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout).strip() or "unknown ffprobe error"
+        raise RuntimeError(f"ffprobe failed for '{video_path}': {err}")
+
+    try:
+        return float(json.loads(result.stdout)["format"]["duration"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Could not read video duration for '{video_path}' from ffprobe output"
+        ) from exc
+
+
+def load_processed_state() -> dict:
+    if not os.path.exists(PROCESSED_STATE_FILE):
+        return {}
+    try:
+        with open(PROCESSED_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_processed_state(state: dict):
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    with open(PROCESSED_STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
+def raw_signature(path: Path) -> dict:
+    stat = path.stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def is_processed(path: Path, state: dict) -> bool:
+    sig = state.get(str(path.resolve()))
+    return isinstance(sig, dict) and sig == raw_signature(path)
+
+
+def mark_processed(path: Path, state: dict):
+    state[str(path.resolve())] = raw_signature(path)
 
 
 # ── Audio analysis ─────────────────────────────────────────────────────────────
@@ -185,6 +224,23 @@ def _parse_vision_response(text: str) -> dict:
     if "```" in text:
         text = text.split("```")[1].lstrip("json").strip()
     return json.loads(text)
+
+
+def normalize_vision_result(result: dict) -> dict:
+    """Normalize model output to stable types."""
+    if not isinstance(result, dict):
+        result = {}
+
+    try:
+        score = float(result.get("score", 0))
+    except (TypeError, ValueError):
+        score = 0.0
+    score = max(0.0, min(10.0, score))
+
+    kind = str(result.get("type", "nothing") or "nothing").strip().lower()
+    reason = str(result.get("reason", "") or "").strip()
+
+    return {"score": score, "type": kind or "nothing", "reason": reason or "n/a"}
 
 
 def analyze_frame_claude(client, frame_path: str) -> dict:
@@ -289,7 +345,7 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str)
             if not extract_frame(video_path, float(ts), frame_path):
                 continue
 
-            result = analyze_fn(frame_path)
+            result = normalize_vision_result(analyze_fn(frame_path))
 
             if result["score"] >= HIGHLIGHT_THRESH:
                 hits.append(float(ts))
@@ -339,12 +395,12 @@ def merge_timestamps(timestamps: list, gap: float, padding: float, duration: flo
     return [(s, e) for s, e in merged]
 
 
-def cut_clip(video_path: str, start: float, end: float, output_path: str):
+def cut_clip(video_path: str, start: float, end: float, output_path: str) -> bool:
     """
     Fast lossless cut. Not frame-perfect but starts at nearest keyframe
     (usually within a second). Much faster than re-encoding.
     """
-    run([
+    result = run([
         FFMPEG, "-y",
         "-ss", str(start),
         "-to", str(end),
@@ -352,46 +408,17 @@ def cut_clip(video_path: str, start: float, end: float, output_path: str):
         "-c", "copy",
         output_path
     ])
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout).strip() or "ffmpeg cut failed"
+        print(f"    Warning: failed to cut clip -> {Path(output_path).name}: {err}")
+        return False
+    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        print(f"    Warning: failed to cut clip -> {Path(output_path).name}: no output file")
+        return False
+    return True
 
 
-# ── Raw degradation ────────────────────────────────────────────────────────────
-
-def degrade_raw(video_path: str):
-    """
-    Re-encode the raw file as H.265 CRF 28 — roughly 60-70% smaller,
-    still looks good at full res. Replaces the original file in-place.
-
-    Before running this on a file, make sure you've confirmed the
-    highlight cuts are good — the raw will be replaced permanently.
-    """
-    p = Path(video_path)
-    tmp_path = str(p.parent / (p.stem + "_h265_tmp.mkv"))
-
-    print(f"\n  Re-encoding {p.name} → H.265 CRF 28 (this takes a while)...")
-    result = run([
-        FFMPEG, "-y",
-        "-i", video_path,
-        "-c:v", "libx265",
-        "-crf", "28",
-        "-preset", "medium",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        tmp_path
-    ])
-
-    if result.returncode == 0 and os.path.exists(tmp_path):
-        original_size = os.path.getsize(video_path)
-        new_size      = os.path.getsize(tmp_path)
-        os.replace(tmp_path, video_path)
-        print(f"  Done: {original_size/1e9:.1f} GB → {new_size/1e9:.1f} GB "
-              f"({100*new_size/original_size:.0f}% of original)")
-    else:
-        print(f"  Re-encode failed. Original file untouched.")
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-
-
-# ── Main pipeline ──────────────────────────────────────────────────────────────
+# -- Main pipeline -----------------------------------------------------------
 
 def make_client(model: str):
     """Instantiate the appropriate API client. Ollama needs no client object."""
@@ -405,17 +432,22 @@ def make_client(model: str):
         return None  # ollama-7b / ollama-3b: no client needed
 
 
-def process_video(video_path: str, do_degrade: bool = False, model: str = "claude"):
+def process_video(video_path: str, model: str = "ollama-7b") -> bool:
     p = Path(video_path)
-    print(f"\n{'═'*60}")
+    print(f"\n{'='*60}")
     print(f"  {p.name}")
     print(f"  {p.stat().st_size/1e9:.1f} GB")
-    print(f"{'═'*60}")
+    print(f"{'='*60}")
 
     client = make_client(model)
 
-    duration = get_duration(video_path)
-    h, m, s  = int(duration//3600), int((duration%3600)//60), duration%60
+    try:
+        duration = get_duration(video_path)
+    except Exception as exc:
+        print(f"  Error: {exc}")
+        return False
+
+    h, m, s = int(duration // 3600), int((duration % 3600) // 60), duration % 60
     print(f"  Duration: {h:02d}:{m:02d}:{s:05.2f}")
 
     # 1. Audio
@@ -428,27 +460,26 @@ def process_video(video_path: str, do_degrade: bool = False, model: str = "claud
 
     # 3. Cut
     all_hits = sorted(set(visual_hits + audio_hits))
-    clips    = merge_timestamps(all_hits, gap=MERGE_GAP, padding=PADDING_SECS, duration=duration)
+    clips = merge_timestamps(all_hits, gap=MERGE_GAP, padding=PADDING_SECS, duration=duration)
 
     print(f"\n[3/3] Cutting {len(clips)} clips...")
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+    cut_failures = 0
     for idx, (start, end) in enumerate(clips):
         out_name = f"{p.stem}_hl_{idx+1:02d}.mkv"
         out_path = os.path.join(OUTPUT_DIR, out_name)
-        sh, sm, ss = int(start//3600), int((start%3600)//60), start%60
-        eh, em, es = int(end//3600),   int((end%3600)//60),   end%60
-        print(f"  [{idx+1}/{len(clips)}] {sh:02d}:{sm:02d}:{ss:05.2f} → "
-              f"{eh:02d}:{em:02d}:{es:05.2f}  ({end-start:.0f}s)  →  {out_name}")
-        cut_clip(video_path, start, end, out_path)
+        sh, sm, ss = int(start // 3600), int((start % 3600) // 60), start % 60
+        eh, em, es = int(end // 3600), int((end % 3600) // 60), end % 60
+        print(f"  [{idx+1}/{len(clips)}] {sh:02d}:{sm:02d}:{ss:05.2f} -> "
+              f"{eh:02d}:{em:02d}:{es:05.2f}  ({end-start:.0f}s)  ->  {out_name}")
+        if not cut_clip(video_path, start, end, out_path):
+            cut_failures += 1
 
     print(f"\n  Clips saved to: {OUTPUT_DIR}")
-
-    # 4. Degrade
-    if do_degrade:
-        print("\n[4/4] Degrading raw...")
-        degrade_raw(video_path)
-
+    if cut_failures:
+        print(f"  Warning: {cut_failures} clip(s) failed to cut")
+    return cut_failures == 0
 
 def main():
     parser = argparse.ArgumentParser(
@@ -467,12 +498,8 @@ def main():
         )
     )
     parser.add_argument(
-        "--degrade-raw", action="store_true",
-        help="After cutting highlights, re-encode the raw at lower quality to save space"
-    )
-    parser.add_argument(
         "--all", action="store_true",
-        help="Process all large raw MKV files in CLIPS_DIR (no cut-merged in name, >1GB)"
+        help="Process all large raw MKV files in CLIPS_DIR (tracks processed state, >1GB)"
     )
     args = parser.parse_args()
 
@@ -500,11 +527,13 @@ def main():
             sys.exit(1)
 
     if args.all:
+        state = load_processed_state()
         raws = sorted(
             (f for f in Path(CLIPS_DIR).glob("*.mkv")
              if "cut-merged" not in f.name
              and "_hl_" not in f.name
              and "_h265" not in f.name
+             and not is_processed(f, state)
              and f.stat().st_size > 1_000_000_000),
             key=lambda f: f.stat().st_size, reverse=True
         )
@@ -516,10 +545,12 @@ def main():
             print(f"  {r.name}  ({r.stat().st_size/1e9:.1f} GB)")
         print()
         for r in raws:
-            process_video(str(r), do_degrade=args.degrade_raw, model=args.model)
+            if process_video(str(r), model=args.model):
+                mark_processed(r, state)
+                save_processed_state(state)
 
     elif args.video:
-        process_video(args.video, do_degrade=args.degrade_raw, model=args.model)
+        process_video(args.video, model=args.model)
 
     else:
         parser.print_help()
@@ -527,3 +558,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
