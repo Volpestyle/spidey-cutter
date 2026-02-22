@@ -18,6 +18,11 @@ router = APIRouter(prefix="/api", tags=["analysis"])
 class AnalysisRequest(BaseModel):
     video_id: str
     model: str = "ollama-7b"
+    padding_secs: float | None = None
+    frame_interval: int | None = None
+    merge_gap: float | None = None
+    highlight_thresh: float | None = None
+    audio_multiplier: float | None = None
 
 
 @router.get("/models")
@@ -41,6 +46,14 @@ async def start_analysis(req: AnalysisRequest):
             429,
             f"Too many active analysis jobs (limit: {MAX_CONCURRENT_ANALYSIS})",
         )
+
+    # Collect optional analysis params
+    analysis_params = {}
+    for key in ("padding_secs", "frame_interval", "merge_gap", "highlight_thresh", "audio_multiplier"):
+        val = getattr(req, key)
+        if val is not None:
+            analysis_params[key] = val
+    job.analysis_params = analysis_params
 
     # Run analysis in a background thread
     loop.run_in_executor(

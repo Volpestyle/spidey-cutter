@@ -143,7 +143,7 @@ def mark_processed(path: Path, state: dict):
 
 # ── Audio analysis ─────────────────────────────────────────────────────────────
 
-def find_hype_moments(video_path: str, on_progress=None) -> list:
+def find_hype_moments(video_path: str, on_progress=None, audio_multiplier=None) -> list:
     """
     Extract audio as 8kHz mono WAV, compute 1-second RMS windows,
     return timestamps that are significantly louder than the median.
@@ -193,7 +193,8 @@ def find_hype_moments(video_path: str, on_progress=None) -> list:
 
         sorted_rms = sorted(rms_by_second)
         median_rms = sorted_rms[len(sorted_rms) // 2]
-        threshold  = median_rms * AUDIO_MULTIPLIER
+        _audio_mult = audio_multiplier if audio_multiplier is not None else AUDIO_MULTIPLIER
+        threshold  = median_rms * _audio_mult
 
         # Collect timestamps above threshold, deduplicate within 5s
         hits = []
@@ -230,16 +231,17 @@ def extract_frame(video_path: str, timestamp: float, output_path: str) -> bool:
     return result.returncode == 0 and os.path.exists(output_path)
 
 
-def extract_sampled_frames_batch(video_path: str, duration: float, tmpdir: str) -> list[tuple[float, str]]:
+def extract_sampled_frames_batch(video_path: str, duration: float, tmpdir: str, frame_interval=None) -> list[tuple[float, str]]:
     """
     Extract sampled frames in a single ffmpeg invocation.
     Returns list of (timestamp, frame_path).
     """
+    _fi = frame_interval if frame_interval is not None else FRAME_INTERVAL
     pattern = os.path.join(tmpdir, "frame_%06d.jpg")
     result = run([
         FFMPEG, "-y",
         "-i", video_path,
-        "-vf", f"fps=1/{FRAME_INTERVAL},scale=960:-2",
+        "-vf", f"fps=1/{_fi},scale=960:-2",
         "-q:v", "5",
         pattern,
     ])
@@ -249,7 +251,7 @@ def extract_sampled_frames_batch(video_path: str, duration: float, tmpdir: str) 
     frame_paths = sorted(Path(tmpdir).glob("frame_*.jpg"))
     sampled = []
     for i, frame in enumerate(frame_paths):
-        ts = float(i * FRAME_INTERVAL)
+        ts = float(i * _fi)
         if ts > duration:
             break
         sampled.append((ts, str(frame)))
@@ -378,12 +380,14 @@ OLLAMA_TAGS = {
 
 
 def find_visual_highlights(video_path: str, duration: float, client, model: str,
-                           on_progress=None) -> list:
+                           on_progress=None, frame_interval=None, highlight_thresh=None) -> list:
     """
     Sample frames across the video and return timestamps rated as highlights.
     on_progress(phase, current, total, detail) — optional callback.
     """
-    estimated_frames = int(duration / FRAME_INTERVAL)
+    _fi = frame_interval if frame_interval is not None else FRAME_INTERVAL
+    _ht = highlight_thresh if highlight_thresh is not None else HIGHLIGHT_THRESH
+    estimated_frames = int(duration / _fi)
     print(f"  Analyzing ~{estimated_frames} frames with {MODEL_LABELS[model]}...")
 
     # Build the right callable for this model
@@ -401,7 +405,7 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str,
     def process_frame(i: int, total_frames: int, ts: float, frame_path: str):
         result = normalize_vision_result(analyze_fn(frame_path))
 
-        if result["score"] >= HIGHLIGHT_THRESH:
+        if result["score"] >= _ht:
             hits.append(float(ts))
             hh, mm, ss = int(ts // 3600), int((ts % 3600) // 60), ts % 60
             print(f"    ✓ {hh:02d}:{mm:02d}:{ss:05.2f}  "
@@ -418,7 +422,7 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str,
 
     hits = []
     with tempfile.TemporaryDirectory() as tmpdir:
-        sampled = extract_sampled_frames_batch(video_path, duration, tmpdir)
+        sampled = extract_sampled_frames_batch(video_path, duration, tmpdir, frame_interval=_fi)
         if sampled:
             total_frames = len(sampled)
             print(f"  Extracted {total_frames} sampled frame(s) in one pass")
@@ -427,7 +431,7 @@ def find_visual_highlights(video_path: str, duration: float, client, model: str,
         else:
             print("  Warning: batch frame extraction failed, falling back to per-frame mode")
             total_frames = estimated_frames
-            for i, ts in enumerate(range(0, int(duration), FRAME_INTERVAL)):
+            for i, ts in enumerate(range(0, int(duration), _fi)):
                 frame_path = os.path.join(tmpdir, f"frame_{i:06d}.jpg")
                 if not extract_frame(video_path, float(ts), frame_path):
                     continue
@@ -534,7 +538,9 @@ def make_client(model: str):
         return None  # ollama-7b / ollama-3b: no client needed
 
 
-def analyze_video(video_path: str, model: str = "ollama-7b", on_progress=None) -> dict:
+def analyze_video(video_path: str, model: str = "ollama-7b", on_progress=None,
+                   padding_secs=None, frame_interval=None, merge_gap=None,
+                   highlight_thresh=None, audio_multiplier=None) -> dict:
     """
     Run audio + visual analysis, return structured result (no cutting).
     Returns dict with keys: audio_hits, visual_hits, all_hits, highlights, duration.
@@ -546,18 +552,25 @@ def analyze_video(video_path: str, model: str = "ollama-7b", on_progress=None) -
     if on_progress:
         on_progress("started", 0, 1, {"duration": duration, "model": model})
 
-    audio_hits = find_hype_moments(video_path, on_progress=on_progress)
+    _fi = frame_interval if frame_interval is not None else FRAME_INTERVAL
+    _mg = merge_gap if merge_gap is not None else MERGE_GAP
+    _ps = padding_secs if padding_secs is not None else PADDING_SECS
+
+    audio_hits = find_hype_moments(video_path, on_progress=on_progress,
+                                    audio_multiplier=audio_multiplier)
 
     # Check cancellation between phases
     if on_progress:
-        on_progress("visual", 0, int(duration / FRAME_INTERVAL),
+        on_progress("visual", 0, int(duration / _fi),
                      "Starting visual analysis...")
 
     visual_hits = find_visual_highlights(video_path, duration, client, model,
-                                         on_progress=on_progress)
+                                         on_progress=on_progress,
+                                         frame_interval=frame_interval,
+                                         highlight_thresh=highlight_thresh)
 
     all_hits = sorted(set(visual_hits + audio_hits))
-    highlights = merge_timestamps(all_hits, gap=MERGE_GAP, padding=PADDING_SECS,
+    highlights = merge_timestamps(all_hits, gap=_mg, padding=_ps,
                                   duration=duration)
 
     result = {

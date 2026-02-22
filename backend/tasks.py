@@ -33,6 +33,7 @@ class Job:
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=JOB_QUEUE_MAXSIZE))
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     _loop: asyncio.AbstractEventLoop | None = field(default=None, repr=False)
+    analysis_params: dict = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 

@@ -29,6 +29,42 @@ export async function apiDelete<T>(path: string): Promise<T> {
   return apiFetch<T>(path, { method: "DELETE" });
 }
 
+export function apiUpload(
+  path: string,
+  file: File,
+  onProgress: (pct: number) => void,
+): { promise: Promise<unknown>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<unknown>((resolve, reject) => {
+    xhr.open("POST", `${BASE}${path}`);
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress((e.loaded / e.total) * 100);
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          resolve(xhr.responseText);
+        }
+      } else {
+        reject(new Error(`${xhr.status}: ${xhr.responseText}`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error("Upload failed"));
+    xhr.onabort = () => reject(new Error("Upload cancelled"));
+
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+
+  return { promise, abort: () => xhr.abort() };
+}
+
 export function createSSE(
   path: string,
   handlers: Record<string, (data: unknown) => void>,

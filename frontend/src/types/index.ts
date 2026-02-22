@@ -57,4 +57,21 @@ export interface Clip {
 export interface ModelInfo {
   label: string;
   type: string;
+  description?: string;
+  speed?: string;
+  cost?: string;
+  recommended?: boolean;
+}
+
+export interface AnalysisParams {
+  padding_secs: number;
+  frame_interval: number;
+  merge_gap: number;
+  highlight_thresh: number;
+  audio_multiplier: number;
+}
+
+export interface HighlightSnapshot {
+  highlights: Highlight[];
+  description: string;
 }

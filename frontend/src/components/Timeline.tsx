@@ -13,18 +13,30 @@ function formatTime(s: number) {
   return `${m}:${sec.toString().padStart(2, "0")}`;
 }
 
+function getTickInterval(duration: number): number {
+  if (duration <= 120) return 30;
+  if (duration <= 600) return 60;
+  return 300;
+}
+
 export function Timeline({
   videoRef,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
 }) {
-  const { highlights, hitMarkers, videoInfo, updateHighlight } = useVideoStore();
+  const { highlights, hitMarkers, videoInfo, updateHighlight, pushHighlightSnapshot } =
+    useVideoStore();
   const trackRef = useRef<HTMLDivElement>(null);
   const [playhead, setPlayhead] = useState(0);
   const [dragging, setDragging] = useState<{
     idx: number;
     edge: "start" | "end";
   } | null>(null);
+  const [hoverTime, setHoverTime] = useState<{
+    time: number;
+    x: number;
+  } | null>(null);
+  const [hoveredMarker, setHoveredMarker] = useState<number | null>(null);
 
   const duration = videoInfo?.duration || 1;
 
@@ -62,6 +74,13 @@ export function Timeline({
   // Drag move
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
+      // Hover tooltip
+      if (!dragging && trackRef.current) {
+        const rect = trackRef.current.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        setHoverTime({ time: frac * duration, x: e.clientX - rect.left });
+      }
+
       if (!dragging || !trackRef.current) return;
       const rect = trackRef.current.getBoundingClientRect();
       const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -77,12 +96,26 @@ export function Timeline({
     [dragging, duration, highlights, updateHighlight],
   );
 
-  // Drag end
+  // Drag end — push undo snapshot
   const handlePointerUp = useCallback(() => {
+    if (dragging) {
+      pushHighlightSnapshot("Drag adjust");
+    }
     setDragging(null);
+  }, [dragging, pushHighlightSnapshot]);
+
+  const handlePointerLeave = useCallback(() => {
+    setHoverTime(null);
   }, []);
 
   if (!videoInfo) return null;
+
+  // Generate time ticks
+  const tickInterval = getTickInterval(duration);
+  const ticks: number[] = [];
+  for (let t = tickInterval; t < duration; t += tickInterval) {
+    ticks.push(t);
+  }
 
   return (
     <div style={{ marginTop: 16 }}>
@@ -104,9 +137,10 @@ export function Timeline({
         onClick={handleTrackClick}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerLeave}
         style={{
           position: "relative",
-          height: 48,
+          height: 64,
           background: "#181818",
           borderRadius: 6,
           cursor: "pointer",
@@ -114,6 +148,39 @@ export function Timeline({
           userSelect: "none",
         }}
       >
+        {/* Time ticks */}
+        {ticks.map((t) => {
+          const left = (t / duration) * 100;
+          return (
+            <div key={`tick-${t}`}>
+              <div
+                style={{
+                  position: "absolute",
+                  left: `${left}%`,
+                  top: 0,
+                  bottom: 0,
+                  width: 1,
+                  background: "#252525",
+                  pointerEvents: "none",
+                }}
+              />
+              <div
+                style={{
+                  position: "absolute",
+                  left: `${left}%`,
+                  top: 2,
+                  fontSize: 9,
+                  color: "#444",
+                  transform: "translateX(-50%)",
+                  pointerEvents: "none",
+                }}
+              >
+                {formatTime(t)}
+              </div>
+            </div>
+          );
+        })}
+
         {/* Highlight regions */}
         {highlights.map((hl, idx) => {
           const left = (hl.start / duration) * 100;
@@ -126,8 +193,8 @@ export function Timeline({
                 position: "absolute",
                 left: `${left}%`,
                 width: `${width}%`,
-                top: 4,
-                bottom: 4,
+                top: 14,
+                bottom: 14,
                 background: color + "33",
                 border: `1px solid ${color}`,
                 borderRadius: 3,
@@ -139,13 +206,14 @@ export function Timeline({
                 onPointerDown={(e) => handleEdgeDown(e, idx, "start")}
                 style={{
                   position: "absolute",
-                  left: -3,
+                  left: -4,
                   top: 0,
                   bottom: 0,
-                  width: 6,
+                  width: 8,
                   cursor: "ew-resize",
-                  background: dragging?.idx === idx && dragging.edge === "start" ? color : "transparent",
+                  background: color,
                   borderRadius: 3,
+                  opacity: dragging?.idx === idx && dragging.edge === "start" ? 1 : 0.6,
                 }}
               />
               {/* Drag handle: end edge */}
@@ -153,13 +221,14 @@ export function Timeline({
                 onPointerDown={(e) => handleEdgeDown(e, idx, "end")}
                 style={{
                   position: "absolute",
-                  right: -3,
+                  right: -4,
                   top: 0,
                   bottom: 0,
-                  width: 6,
+                  width: 8,
                   cursor: "ew-resize",
-                  background: dragging?.idx === idx && dragging.edge === "end" ? color : "transparent",
+                  background: color,
                   borderRadius: 3,
+                  opacity: dragging?.idx === idx && dragging.edge === "end" ? 1 : 0.6,
                 }}
               />
             </div>
@@ -170,23 +239,48 @@ export function Timeline({
         {hitMarkers.map((m, i) => {
           const left = (m.timestamp / duration) * 100;
           const color = m.source === "visual" ? "#48f" : "#4c6";
+          const isHovered = hoveredMarker === i;
           return (
             <div
               key={`m${i}`}
+              onMouseEnter={() => setHoveredMarker(i)}
+              onMouseLeave={() => setHoveredMarker(null)}
               style={{
                 position: "absolute",
                 left: `${left}%`,
-                bottom: 2,
-                width: 4,
-                height: 4,
+                bottom: 4,
+                width: 6,
+                height: 6,
                 borderRadius: "50%",
                 background: color,
                 transform: "translateX(-50%)",
-                pointerEvents: "none",
+                cursor: "default",
               }}
-            />
+            >
+              {isHovered && m.result && (
+                <div className="timeline-tooltip" style={{ bottom: 12 }}>
+                  {m.source} | {m.result.score}/10 | {m.result.type} |{" "}
+                  {m.result.reason}
+                </div>
+              )}
+              {isHovered && !m.result && (
+                <div className="timeline-tooltip" style={{ bottom: 12 }}>
+                  {m.source} hit @ {formatTime(m.timestamp)}
+                </div>
+              )}
+            </div>
           );
         })}
+
+        {/* Hover tooltip */}
+        {hoverTime && !dragging && (
+          <div
+            className="timeline-tooltip"
+            style={{ left: hoverTime.x, top: -24 }}
+          >
+            {formatTime(hoverTime.time)}
+          </div>
+        )}
 
         {/* Playhead */}
         <div

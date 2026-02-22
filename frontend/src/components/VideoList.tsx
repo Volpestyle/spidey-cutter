@@ -5,6 +5,24 @@ function formatSize(bytes: number) {
   return (bytes / 1e9).toFixed(1) + " GB";
 }
 
+function SkeletonItem() {
+  return (
+    <div style={{ display: "flex", gap: 10, padding: "10px 16px" }}>
+      <div
+        className="skeleton"
+        style={{ width: 80, height: 45, borderRadius: 4, flexShrink: 0 }}
+      />
+      <div style={{ flex: 1 }}>
+        <div
+          className="skeleton"
+          style={{ height: 14, width: "80%", marginBottom: 6 }}
+        />
+        <div className="skeleton" style={{ height: 12, width: "40%" }} />
+      </div>
+    </div>
+  );
+}
+
 export function VideoList() {
   const { videos, loadingVideos, fetchVideos, selectedVideo, selectVideo } =
     useVideoStore();
@@ -14,7 +32,14 @@ export function VideoList() {
   }, [fetchVideos]);
 
   if (loadingVideos) {
-    return <div style={{ padding: 16, color: "#888" }}>Loading...</div>;
+    return (
+      <div style={{ flex: 1, overflowY: "auto" }}>
+        <SkeletonItem />
+        <SkeletonItem />
+        <SkeletonItem />
+        <SkeletonItem />
+      </div>
+    );
   }
 
   return (
@@ -24,7 +49,16 @@ export function VideoList() {
         return (
           <div
             key={v.id}
+            role="button"
+            tabIndex={0}
+            aria-label={`Select video ${v.filename}`}
             onClick={() => selectVideo(v)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                selectVideo(v);
+              }
+            }}
             style={{
               display: "flex",
               gap: 10,
@@ -40,7 +74,8 @@ export function VideoList() {
             }}
             onMouseLeave={(e) => {
               if (!active)
-                (e.currentTarget as HTMLElement).style.background = "transparent";
+                (e.currentTarget as HTMLElement).style.background =
+                  "transparent";
             }}
           >
             <img

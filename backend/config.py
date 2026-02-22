@@ -30,10 +30,35 @@ THUMB_CACHE_DIR = SPIDEY_META_DIR / "thumbnails"
 THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 MODELS = {
-    "ollama-7b": {"label": "Qwen2.5-VL 7B (local)", "type": "ollama"},
-    "ollama-3b": {"label": "Qwen2.5-VL 3B (local)", "type": "ollama"},
-    "gemini":    {"label": "Gemini 2.0 Flash",       "type": "cloud"},
-    "claude":    {"label": "Claude Haiku 4.5",        "type": "cloud"},
+    "ollama-7b": {
+        "label": "Qwen2.5-VL 7B (local)",
+        "type": "ollama",
+        "description": "Best local model — good accuracy, no API key needed",
+        "speed": "~2-3s/frame on 4080 Super",
+        "cost": "Free",
+        "recommended": True,
+    },
+    "ollama-3b": {
+        "label": "Qwen2.5-VL 3B (local)",
+        "type": "ollama",
+        "description": "Faster local model — lower accuracy",
+        "speed": "~1s/frame on 4080 Super",
+        "cost": "Free",
+    },
+    "gemini": {
+        "label": "Gemini 2.0 Flash",
+        "type": "cloud",
+        "description": "Cloud model — fast and cheap, requires API key",
+        "speed": "~0.5s/frame",
+        "cost": "~$0.65/video",
+    },
+    "claude": {
+        "label": "Claude Haiku 4.5",
+        "type": "cloud",
+        "description": "Cloud model — highest accuracy, most expensive",
+        "speed": "~1s/frame",
+        "cost": "~$7.50/video",
+    },
 }
 
 MAX_CONCURRENT_ANALYSIS = 2

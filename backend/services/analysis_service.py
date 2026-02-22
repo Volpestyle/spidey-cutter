@@ -49,7 +49,8 @@ def run_analysis(job: Job, video_path: str):
     set_job_status(job, JobStatus.RUNNING)
     try:
         result = spidey_cutter.analyze_video(
-            video_path, model=job.model, on_progress=on_progress
+            video_path, model=job.model, on_progress=on_progress,
+            **job.analysis_params,
         )
         set_job_status(job, JobStatus.DONE, result=result)
 
