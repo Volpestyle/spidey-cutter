@@ -22,9 +22,9 @@ function connectWs() {
     };
     ws.onerror = () => {
       wsReady = false;
-      try { ws.close(); } catch (e) {}
+      if (ws && ws.readyState === WebSocket.OPEN) ws.close();
     };
-  } catch (e) {
+  } catch {
     setTimeout(connectWs, 1000);
   }
 }
@@ -38,7 +38,18 @@ function sendObj(obj) {
 function nowMs() { return Date.now(); }
 
 function initGep() {
-  const features = ["match_info", "game_info"]; // Marvel Rivals supported features
+  const features = [
+    "roster",
+    "kill",
+    "death",
+    "assist",
+    "match_start",
+    "match_end",
+    "maps",
+    "game_mode",
+    "revivable_by_ally",
+    "ultimate_status"
+  ];
   overwolf.games.events.setRequiredFeatures(features, (res) => {
     if (!res || !res.success) {
       console.warn("[ghs] setRequiredFeatures failed:", res && res.error);

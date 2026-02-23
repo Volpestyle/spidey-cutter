@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "dist/main/index.js",
+  "main": "out/main/index.js",
   "scripts": {
-    "dev": "tsx src/main/dev.ts",
-    "build": "echo \"(scaffold) integrate electron-vite or similar\"",
-    "lint": "echo \"(lint placeholder)\"",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -17,9 +18,13 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@types/node": "^24.5.0",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
-    "tsx": "^4.19.1",
-    "typescript": "^5.6.3"
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^31.7.7",
+    "electron-vite": "^2.3.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.8"
   }
 }

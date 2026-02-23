@@ -27,9 +27,9 @@ A monorepo scaffold for **automated gameplay highlight extraction + review UI**.
 
 ```mermaid
 flowchart LR
-  OBS[OBS Recording\n(MKV/MP4)] -->|writes raw| RAW[(Raw file)]
-  OW[Overwolf App\nGame Events] -->|WS JSON| D[Highlight Daemon]
-  OBSWS[OBS WebSocket] -->|RecordStateChanged\noutputPath| D
+  OBS[OBS Recording - MKV/MP4] -->|writes raw| RAW[(Raw file)]
+  OW[Overwolf App Game Events] -->|WS JSON| D[Highlight Daemon]
+  OBSWS[OBS WebSocket] -->|RecordStateChanged outputPath| D
   D -->|creates| PROXY[(Proxy file)]
   D -->|serves API| UI[Desktop UI]
   UI -->|Export request| D
@@ -40,6 +40,10 @@ flowchart LR
 More diagrams: see **/docs**.
 
 ## Quick start (dev)
+
+Prefer the full step-by-step walkthrough:
+
+- `docs/setup-and-usage.md`
 
 **Prereqs**
 - Node 20+
@@ -53,10 +57,27 @@ pnpm i
 pnpm dev
 ```
 
-In separate terminals (if not using turbo dev):
+`pnpm dev` starts the MVP stack:
+
+- `@ghs/highlight-daemon`
+- `@ghs/ui`
+
+Desktop shell (optional, separate terminal):
+
+```bash
+pnpm dev:desktop
+```
+
+MVP verification:
+
+```bash
+pnpm check:mvp
+```
+
+In separate terminals (if not using root `pnpm dev`):
 - Daemon: `pnpm --filter @ghs/highlight-daemon dev`
 - UI (web): `pnpm --filter @ghs/ui dev`
-- Desktop (Electron scaffold): `pnpm --filter @ghs/desktop dev`
+- Desktop (Electron shell): `pnpm --filter @ghs/desktop dev`
 - Overwolf app: see `apps/overwolf-app/README.md`
 
 ## Library layout
@@ -72,6 +93,7 @@ By default, the daemon writes to `./library`:
 
 ## Documentation
 
+- `docs/setup-and-usage.md` (recommended first read)
 - `docs/architecture.md`
 - `docs/data-model.md`
 - `docs/timestamping.md`
@@ -83,13 +105,13 @@ By default, the daemon writes to `./library`:
 - `apps/overwolf-app` — Overwolf game-events forwarder
 - `services/highlight-daemon` — local backend + ffmpeg orchestration
 - `apps/ui` — Vite+React web UI (runs today)
-- `apps/desktop` — Electron UI scaffold (wire up build pipeline)
+- `apps/desktop` — Electron desktop shell for the review UI
 - `packages/shared` — shared types & schemas
 
 ## Notes
 
 This is a scaffold. You’ll still need to:
-- Add the correct Overwolf **game id** for Marvel Rivals in the manifest (instructions in `apps/overwolf-app/README.md`).
+- Keep Overwolf **game id** up to date if you retarget games (`apps/overwolf-app/manifest.json` is set to Marvel Rivals `22250`).
 - Implement any game-specific highlight heuristics you want (e.g., Spider-Man web-swing + KO streak logic).
 - Decide your archive codec/settings depending on your hardware and preferred quality.
 

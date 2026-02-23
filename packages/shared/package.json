@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json -w",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "echo \"(lint placeholder)\""
+    "lint": "eslint src --ext .ts"
   },
   "dependencies": {
     "zod": "^3.23.8"

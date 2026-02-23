@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --port 27124",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "echo \"(lint placeholder)\""
+    "lint": "eslint src --ext .ts,.tsx"
   },
   "dependencies": {
     "@ghs/shared": "workspace:*",

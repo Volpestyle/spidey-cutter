@@ -24,10 +24,18 @@
   },
   "game_events": [
     {
-      "game_id": 0,
+      "game_id": 22250,
       "features": [
-        "match_info",
-        "game_info"
+        "roster",
+        "kill",
+        "death",
+        "assist",
+        "match_start",
+        "match_end",
+        "maps",
+        "game_mode",
+        "revivable_by_ally",
+        "ultimate_status"
       ]
     }
   ]

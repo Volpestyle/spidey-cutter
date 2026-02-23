@@ -14,7 +14,7 @@ export function attachOverwolfWs(
 ) {
   wss.on("connection", (ws, req: IncomingMessage) => {
     if (!req.url?.startsWith(path)) {
-      try { ws.close(); } catch {}
+      ws.close();
       return;
     }
 

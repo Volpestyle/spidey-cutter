@@ -36,10 +36,6 @@ ensureDir(path.join(config.libraryDir, "archive"));
 let activeSessionId: string | null = null;
 let recordingStartEpochMs: number | null = null;
 
-function currentSessionId() {
-  return activeSessionId;
-}
-
 function offsetProvider(tEpochMs: number) {
   if (!recordingStartEpochMs) return undefined;
   return (tEpochMs - recordingStartEpochMs) / 1000;

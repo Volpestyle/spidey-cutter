@@ -11,10 +11,10 @@ The UI should remain responsive even for multi-hour sessions. Strategy:
 
 ```mermaid
 flowchart TB
-  T[Timeline] --> V[Video track (proxy)]
+  T[Timeline] --> V[Video track - proxy]
   T --> E[Event markers track]
   T --> H[Highlight clips track]
-  T --> A[Audio excitement track (optional)]
+  T --> A[Audio excitement track optional]
 ```
 
 ## Interaction model

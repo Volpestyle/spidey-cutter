@@ -9,6 +9,10 @@ Local backend that connects the dots:
 - Creates proxies and archives (ffmpeg jobs)
 - Provides a REST API for the desktop UI
 
+For full setup and workflow, see:
+
+- `docs/setup-and-usage.md`
+
 ## Dev
 
 ```bash

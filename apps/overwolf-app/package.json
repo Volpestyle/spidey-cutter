@@ -6,8 +6,8 @@
   "scripts": {
     "build": "echo \"Overwolf apps are packaged via Overwolf tools; see README.\"",
     "dev": "echo \"Use Overwolf dev tools to load the app folder.\"",
-    "lint": "echo \"(lint placeholder)\"",
-    "typecheck": "echo \"(typecheck placeholder)\""
+    "lint": "eslint background.js",
+    "typecheck": "echo \"(plain JS app; no TypeScript typecheck)\""
   },
   "dependencies": {
     "@ghs/shared": "workspace:*"

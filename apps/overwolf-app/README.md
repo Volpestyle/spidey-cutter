@@ -2,23 +2,30 @@
 
 Overwolf app that subscribes to Game Events (GEP) and forwards them to the local daemon.
 
+For full end-to-end setup, see:
+
+- `docs/setup-and-usage.md`
+
 ## What it does
 
 - Connects to `ws://127.0.0.1:27123/overwolf`
 - Calls `overwolf.games.events.setRequiredFeatures(...)`
 - Forwards `onNewEvents` and `onInfoUpdates2` to the daemon as JSON
 
-## Configure the game id
+## Game id
 
-You must add the correct Game ID for **Marvel Rivals** into `manifest.json`.
+`manifest.json` is preconfigured for **Marvel Rivals**:
 
-Overwolf documents how to find game IDs by searching the local
-`gameList*.xml` in `%localappdata%\overwolf\` or by using the running game info.  
-See: https://dev.overwolf.com/ow-native/guides/dev-tools/games-ids/
+- game id: `22250`
 
-Once you know the ID, update:
+If you want to retarget this app to another game, update:
 
-- `manifest.json` → `game_events` → game id entry
+- `manifest.json` → `game_events` → `game_id` and `features`
+
+Reference:
+
+- Overwolf game IDs and GEP feature support:
+  https://dev.overwolf.com/ow-native/reference/games/events/game-events-status/
 
 ## Load in Overwolf
 
