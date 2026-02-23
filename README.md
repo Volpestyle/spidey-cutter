@@ -1,89 +1,97 @@
-# spidey-cutter
+# Gameplay Highlight Suite (GHS)
 
-AI-powered highlight detector and auto-editor for Marvel Rivals gameplay footage.
+A monorepo scaffold for **automated gameplay highlight extraction + review UI**.
 
-Detects kills, combos, clutch moments, and voice chat hype using vision AI + audio analysis, then cuts those moments into individual clips with padding.
+## What this repo gives you
 
-H.265 re-encoding is now a separate script: `spidey_reencode_h265.py`.
+- **Overwolf companion app** (`apps/overwolf-app`) to subscribe to *Marvel Rivals* (and other supported games) **Game Events** and forward them to localhost.
+- **Highlight daemon** (`services/highlight-daemon`) that:
+  - listens for Overwolf events (WS)
+  - connects to **OBS WebSocket** for recording state + output file path
+  - stores sessions/events in a local **library**
+  - generates **highlight candidates**
+  - creates **proxy media** for fast UI playback
+  - exports clips/compilations via **ffmpeg**
+- **Desktop UI** (`apps/desktop`) to:
+  - browse recordings/sessions
+  - preview proxy video
+  - see events on a **timeline**
+  - adjust padding, merge/split, and export
+  - manage **archive/compression** workflows
 
-## How it works
+> Design goal: handle massive raw recordings (e.g. **230GB / 6 hours**) by creating a
+> **proxy file** (lightweight) for preview + editing, while keeping the raw as the
+> source-of-truth for final exports.
 
-1. **Audio analysis** - extracts audio, finds RMS energy spikes (laughter/hype in voice chat)
-2. **Visual analysis** - samples one frame every 2 seconds, sends to vision AI to detect kill markers, combat, clutch moments
-3. **Clip cutting** - clusters nearby hits, applies +/-15s padding, then does lossless ffmpeg cuts
+## High-level architecture
 
-## Models
-
-| Flag | Model | Cost | Notes |
-|------|-------|------|-------|
-| `--model ollama-7b` *(default)* | Qwen2.5-VL 7B | Free | Local, ~2-3s/frame on RTX 4080 Super |
-| `--model ollama-3b` | Qwen2.5-VL 3B | Free | Local, ~1s/frame, slightly lower quality |
-| `--model gemini` | Gemini 2.0 Flash | ~$0.65/video | Cloud, fast |
-| `--model claude` | Claude Haiku 4.5 | ~$7.50/video | Cloud, slower |
-
-## Requirements
-
-```bash
-pip install anthropic google-genai ollama
+```mermaid
+flowchart LR
+  OBS[OBS Recording\n(MKV/MP4)] -->|writes raw| RAW[(Raw file)]
+  OW[Overwolf App\nGame Events] -->|WS JSON| D[Highlight Daemon]
+  OBSWS[OBS WebSocket] -->|RecordStateChanged\noutputPath| D
+  D -->|creates| PROXY[(Proxy file)]
+  D -->|serves API| UI[Desktop UI]
+  UI -->|Export request| D
+  D -->|ffmpeg clip| CLIPS[(Clips/Compilation)]
+  D -->|Transcode| ARCH[(Archive file)]
 ```
 
-For local models, install [Ollama](https://ollama.com) then:
-```bash
-ollama pull qwen2.5vl:7b   # or qwen2.5vl:3b
-```
+More diagrams: see **/docs**.
 
-`ffmpeg` and `ffprobe` paths are configured at the top of the scripts. Update them to match your system.
+## Quick start (dev)
 
-## Usage
-
-### Highlight cutting (`spidey_cutter.py`)
-
-```bash
-# Single video (local Qwen2.5-VL 7B by default)
-python spidey_cutter.py "D:/SPIDEY CLIPS/2026-02-13 21-30-25.mkv"
-
-# Faster local model
-python spidey_cutter.py --model ollama-3b "D:/SPIDEY CLIPS/recording.mkv"
-
-# Cloud (Gemini) - needs GOOGLE_API_KEY env var
-python spidey_cutter.py --model gemini "D:/SPIDEY CLIPS/recording.mkv"
-
-# Process all unprocessed raws in the clips folder
-python spidey_cutter.py --all
-
-# All unprocessed raws, Gemini
-python spidey_cutter.py --all --model gemini
-```
-
-`--all` now tracks processed files in `auto-highlights/processed_raws.json`, so files are not reprocessed repeatedly unless the source file changes.
-
-### H.265 re-encoding (`spidey_reencode_h265.py`)
+**Prereqs**
+- Node 20+
+- pnpm 9+
+- ffmpeg on PATH
+- OBS Studio with obs-websocket enabled (OBS 28+ includes it)
+- Overwolf (Windows)
 
 ```bash
-# Re-encode one file to recording_h265.mkv
-python spidey_reencode_h265.py "D:/SPIDEY CLIPS/recording.mkv"
-
-# Re-encode all raw recordings in CLIPS_DIR
-python spidey_reencode_h265.py --all
-
-# Force NVIDIA GPU encode (if ffmpeg has hevc_nvenc)
-python spidey_reencode_h265.py --all --encoder hevc_nvenc
-
-# Re-encode and replace source files in-place
-python spidey_reencode_h265.py --all --replace
+pnpm i
+pnpm dev
 ```
 
-`spidey_reencode_h265.py` now defaults to `--encoder auto`, which tries `hevc_nvenc` first and falls back to `libx265` if unavailable or if GPU encoding fails.
+In separate terminals (if not using turbo dev):
+- Daemon: `pnpm --filter @ghs/highlight-daemon dev`
+- UI (web): `pnpm --filter @ghs/ui dev`
+- Desktop (Electron scaffold): `pnpm --filter @ghs/desktop dev`
+- Overwolf app: see `apps/overwolf-app/README.md`
 
-## Config
+## Library layout
 
-Edit the constants at the top of `spidey_cutter.py`:
+By default, the daemon writes to `./library`:
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CLIPS_DIR` | `D:\SPIDEY CLIPS` | Folder containing raw recordings |
-| `FRAME_INTERVAL` | `2` | Seconds between sampled frames |
-| `HIGHLIGHT_THRESH` | `6` | Min score (0-10) to flag as highlight |
-| `PADDING_SECS` | `15` | Seconds of padding around each hit |
-| `MERGE_GAP` | `45` | Merge hits within this many seconds |
-| `AUDIO_MULTIPLIER` | `2.2` | RMS threshold multiplier for hype detection |
+- `library/sessions/<sessionId>/session.json`
+- `library/sessions/<sessionId>/events.jsonl`
+- `library/sessions/<sessionId>/highlights.json`
+- `library/sessions/<sessionId>/proxy.mp4` (or similar)
+- `library/exports/...`
+- `library/archive/...`
+
+## Documentation
+
+- `docs/architecture.md`
+- `docs/data-model.md`
+- `docs/timestamping.md`
+- `docs/proxy-and-archiving.md`
+- `docs/ffmpeg-recipes.md`
+
+## Repo layout
+
+- `apps/overwolf-app` — Overwolf game-events forwarder
+- `services/highlight-daemon` — local backend + ffmpeg orchestration
+- `apps/ui` — Vite+React web UI (runs today)
+- `apps/desktop` — Electron UI scaffold (wire up build pipeline)
+- `packages/shared` — shared types & schemas
+
+## Notes
+
+This is a scaffold. You’ll still need to:
+- Add the correct Overwolf **game id** for Marvel Rivals in the manifest (instructions in `apps/overwolf-app/README.md`).
+- Implement any game-specific highlight heuristics you want (e.g., Spider-Man web-swing + KO streak logic).
+- Decide your archive codec/settings depending on your hardware and preferred quality.
+
+---  
+**License:** MIT

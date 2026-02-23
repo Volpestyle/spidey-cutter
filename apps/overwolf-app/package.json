@@ -1,0 +1,15 @@
+{
+  "name": "@ghs/overwolf-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "echo \"Overwolf apps are packaged via Overwolf tools; see README.\"",
+    "dev": "echo \"Use Overwolf dev tools to load the app folder.\"",
+    "lint": "echo \"(lint placeholder)\"",
+    "typecheck": "echo \"(typecheck placeholder)\""
+  },
+  "dependencies": {
+    "@ghs/shared": "workspace:*"
+  }
+}

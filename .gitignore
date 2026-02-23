@@ -1,14 +1,27 @@
-*.mkv
-*.mp4
-*.wav
-auto-highlights/
-__pycache__/
-*.pyc
+# Node
+node_modules/
+dist/
+build/
+out/
+coverage/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
 .env
+.env.local
+.env.*.local
 
-# Frontend
-frontend/node_modules/
-frontend/dist/
+# App data / libraries
+library/
+*.sqlite
+*.sqlite-journal
 
-# Spidey metadata cache
-.spidey/
+# Electron
+release/
+
+# Overwolf build artifacts
+apps/overwolf-app/dist/
